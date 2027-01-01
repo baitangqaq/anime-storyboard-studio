@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Pixiv & X 抓取器</title>
+<style>
+  body { margin: 0; padding: 12px; width: 320px; background: #101520; color: #e8eef9; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 12.5px; }
+  h3 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #1e2738; border: 1px solid #32405c; }
+  .pill.ok { color: #3dd68c; border-color: #256847; }
+  .pill.bad { color: #ff6b81; border-color: #782735; }
+  .card { background: #171e2d; border: 1px solid #2b364d; border-radius: 8px; padding: 9px; margin-bottom: 9px; }
+  .row { display: flex; gap: 6px; margin-top: 7px; }
+  button { flex: 1; padding: 6px 8px; border-radius: 7px; border: 1px solid #3d68b0; background: #244375; color: #fff; font-weight: 600; cursor: pointer; font-size: 12px; }
+  button.green { background: #1b5e3e; border-color: #35a46e; }
+  button.sec { background: #222b3d; border-color: #364461; color: #dce5f7; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  textarea { width: 100%; box-sizing: border-box; background: #0c1018; color: #e8eef9; border: 1px solid #2c364d; border-radius: 6px; padding: 6px; font-size: 11.5px; resize: vertical; }
+  .log { margin-top: 7px; font-size: 11.5px; color: #9db0d1; line-height: 1.45; word-break: break-all; }
+</style>
+</head>
+<body>
+  <h3>
+    <span>🎬 Pixiv & X 抓取器</span>
+    <span id="studioBadge" class="pill">检测工坊...</span>
+  </h3>
+
+  <div class="card">
+    <div id="curPageText" style="color:#b7c6e3;word-break:break-all">检测当前标签页...</div>
+    <div class="row">
+      <button id="btnARef" style="background:#4f3287;border-color:#8a63d2">🗂️ 抓入A杂图</button>
+      <button id="btnStudio" class="green">🎬 抓入B库</button>
+      <button id="btnDown">⬇️ 下原图</button>
+    </div>
+    <div class="row">
+      <button id="btnSyncCookie" class="sec">🔑 同步 Pixiv Cookie 到工坊</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:5px">📋 批量链接抓取（每行一条 Pixiv / X 链接）</div>
+    <textarea id="batchUrls" rows="3" placeholder="https://www.pixiv.net/artworks/...&#10;https://x.com/.../status/..."></textarea>
+    <div class="row">
+      <button id="btnBatchARef" style="background:#4f3287;border-color:#8a63d2">批量推A杂图</button>
+      <button id="btnBatchStudio" class="green">批量推B库</button>
+      <button id="btnBatchDown" class="sec">批量下原图</button>
+    </div>
+  </div>
+
+  <div id="logBox" class="log"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

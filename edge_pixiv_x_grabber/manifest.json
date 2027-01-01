@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "Pixiv & X 原图抓取器 · 分镜工坊直连版",
+  "version": "1.0.0",
+  "description": "Edge MV3 原生防403抓取：利用浏览器登录态一键下载 Pixiv 多页原图 & X 推文原图，或直连推送至本地分镜工坊 B 库。",
+  "permissions": [
+    "downloads",
+    "declarativeNetRequest",
+    "cookies",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://www.pixiv.net/*",
+    "https://i.pximg.net/*",
+    "https://x.com/*",
+    "https://twitter.com/*",
+    "https://pbs.twimg.com/*",
+    "https://api.fxtwitter.com/*",
+    "https://api.vxtwitter.com/*",
+    "http://127.0.0.1:8765/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "pixiv_referer_rules",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.pixiv.net/*",
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Pixiv & X 原图抓取器",
+    "default_icon": {
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

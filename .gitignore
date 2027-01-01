@@ -1,0 +1,16 @@
+# Local runtime data, databases, secrets, media & caches (NEVER commit)
+data/
+media/
+cache/
+exports/
+models/
+*.db
+*.db-wal
+*.db-shm
+config.json
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db

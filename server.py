@@ -153,6 +153,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "db": DB.stats(),
                         "codex_count": len(RETRIEVER_A.codex_entries),
+                        "codex_nonempty_prompts": RETRIEVER_A.codex_nonempty_prompts,
+                        "codex_unique_tags": RETRIEVER_A.codex_unique_tags,
                         "codex_path": RETRIEVER_A.loaded_path,
                         "batch_scan": BATCH_SCANNER.status(),
                         "llm_queue": LLM_QUEUE.status(),
@@ -335,7 +337,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                 cfg = save_config(body)
                 if "naicodex_path" in body:
                     RETRIEVER_A.load_codex(cfg.get("naicodex_path"))
-                self._send_json({"ok": True, "config": cfg, "codex_count": len(RETRIEVER_A.codex_entries)})
+                self._send_json(
+                    {
+                        "ok": True,
+                        "config": cfg,
+                        "codex_count": len(RETRIEVER_A.codex_entries),
+                        "codex_nonempty_prompts": RETRIEVER_A.codex_nonempty_prompts,
+                        "codex_unique_tags": RETRIEVER_A.codex_unique_tags,
+                    }
+                )
                 return
 
             if path == "/api/a/upload":
@@ -434,7 +444,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if not item:
                     raise ValueError(f"未找到 A#{item_id}")
                 review, ds_vec = audit_a_item_with_llm(item, load_config())
-                updated = DB.save_a_llm_review(item_id, review, ds_visual_vec=ds_vec)
+                expected_sha = str(item.get("sha256") or "")
+                updated = DB.save_a_llm_review(
+                    item_id,
+                    review,
+                    ds_visual_vec=ds_vec,
+                    expected_sha=expected_sha or None,
+                )
                 self._send_json({"ok": True, "item": updated, "review": review})
                 return
 

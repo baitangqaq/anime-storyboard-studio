@@ -554,7 +554,7 @@
       <h3>
         <span>🗂️ 已沉淀的 B 库动作块骨架（可直接检索并加入投喂胶囊）</span>
         <div style="display:flex;gap:6px">
-          <input id="bBlockSearch" type="text" placeholder="按叙事任务/状态/标签搜骨架..." onkeydown="if(event.key==='Enter')loadBBlocks()" />
+          <input id="bBlockSearch" type="text" placeholder="搜骨架/逐格景别/节奏（支持「特写 -> 停顿」顺序搜）..." onkeydown="if(event.key==='Enter')loadBBlocks()" />
           <button class="btn sm" onclick="loadBBlocks()">搜索 B 库</button>
         </div>
       </h3>
@@ -754,7 +754,7 @@ async function refreshStatus() {
       <span class="pill">B库 ${s.db.b_sources}源 / ${s.db.b_blocks}动作块</span>
       <span class="pill ${d.C < 12 ? 'bad' : ''}">盘余 C:${d.C}G · D:${d.D}G </span>
     `;
-    document.getElementById('codexInfo').textContent = `已索引 ${s.codex_count} 条 (${s.codex_path})`;
+    document.getElementById('codexInfo').textContent = `已索引 ${s.codex_count} 条 · 有效提示词 ${s.codex_nonempty_prompts ?? s.codex_count} 条 · 唯一标签 ${s.codex_unique_tags ?? '-'} 个 (${s.codex_path})`;
   } catch (e) { console.error(e); }
 }
 
@@ -1882,7 +1882,9 @@ async function searchCodex() {
     const res = await api('/api/a/codex_search?' + params.toString());
     const wrap = document.getElementById('codexResults');
     if (!res.items?.length) {
-      wrap.innerHTML = '<div class="muted">没有命中匹配的法典条目，试试放宽分面或排除词～</div>';
+      wrap.innerHTML = res.no_match
+        ? '<div class="muted">🔍 未检索到匹配该查询词或必含标签的条目（已保持零噪音，未自动放宽为无关结果；清空查询词可浏览全部）。</div>'
+        : '<div class="muted">没有命中匹配的法典条目，试试放宽分面或排除词～</div>';
       return;
     }
     wrap.innerHTML = res.items.map(it => {
@@ -2213,6 +2215,9 @@ async function loadBBlocks() {
     const inCap = state.capsule.b_ids.includes(b.id);
     const thumbs = (b.frame_paths || []).slice(0, 6).map(p => `<img src="${imgUrl(p, 1)}" style="width:46px;height:46px;object-fit:cover;border-radius:4px;border:1px solid var(--border)" />`).join('');
     const seq = (b.frames || []).map((f, i) => `P${i+1}:${f.scale}/${f.yaw}/${f.pitch}`).join(' → ');
+    const hitFrames = (b.matched_frames || []).length
+      ? `<div style="font-size:11px;color:#7ef0b5">🎯 命中格：${esc(b.matched_frames.join(' · '))}</div>`
+      : '';
     return `
       <div class="codex-card">
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2220,6 +2225,7 @@ async function loadBBlocks() {
           <span class="pill ok">${b.panel_count} 格</span>
         </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap">${thumbs}</div>
+        ${hitFrames}
         <div style="font-size:11.5px;color:#cfe0ff">${esc(seq)}</div>
         ${b.narrative_goal ? `<div class="muted" style="font-size:11.5px">任务：${esc(b.narrative_goal)}</div>` : ''}
         ${b.keep_skeleton ? `<div class="muted" style="font-size:11.5px">保留骨架：${esc(b.keep_skeleton)}</div>` : ''}

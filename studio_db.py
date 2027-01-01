@@ -192,6 +192,14 @@ class StudioDB:
                     FOREIGN KEY(source_id) REFERENCES b_sources(id) ON DELETE SET NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS a_image_reviews (
+                    sha256 TEXT PRIMARY KEY,
+                    llm_review_json TEXT DEFAULT '{}',
+                    visual_vec_json TEXT DEFAULT '{}',
+                    fidelity_score REAL,
+                    updated_at REAL NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS a_refs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source_type TEXT NOT NULL DEFAULT 'local',
@@ -373,28 +381,54 @@ class StudioDB:
         item_id: int,
         review: Dict[str, Any],
         ds_visual_vec: Optional[Dict[str, float]] = None,
+        expected_sha: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
+        """按图片身份（sha256）绑定保存审核结果；异步回写时校验当前封面是否已被替换。"""
         fid = review.get("llm_fidelity") if isinstance(review, dict) else None
+        fid_val = float(fid) if fid is not None else None
+        now = time.time()
         with self._conn() as conn:
-            if ds_visual_vec is not None:
+            row = conn.execute("SELECT sha256, visual_vec_json FROM a_items WHERE id=?", (item_id,)).fetchone()
+            cur_sha = str(row["sha256"] or "") if row else ""
+            target_sha = str(expected_sha or cur_sha or "")
+
+            rev_payload = dict(review) if isinstance(review, dict) else {}
+            if target_sha:
+                rev_payload["audited_sha256"] = target_sha
+            rev_json = json.dumps(rev_payload, ensure_ascii=False)
+            vec_json = (
+                json.dumps(ds_visual_vec, ensure_ascii=False)
+                if ds_visual_vec is not None
+                else (str(row["visual_vec_json"] or "{}") if row else "{}")
+            )
+
+            # 1) 按图片身份持久化存档（即使后续换封面，该图的审核经验也不会丢失或张冠李戴）
+            if target_sha:
                 conn.execute(
-                    "UPDATE a_items SET llm_review_json=?, visual_vec_json=?, fidelity_score=? WHERE id=?",
-                    (
-                        json.dumps(review, ensure_ascii=False),
-                        json.dumps(ds_visual_vec, ensure_ascii=False),
-                        float(fid) if fid is not None else None,
-                        item_id,
-                    ),
+                    """
+                    INSERT INTO a_image_reviews (sha256, llm_review_json, visual_vec_json, fidelity_score, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(sha256) DO UPDATE SET
+                        llm_review_json=excluded.llm_review_json,
+                        visual_vec_json=excluded.visual_vec_json,
+                        fidelity_score=excluded.fidelity_score,
+                        updated_at=excluded.updated_at
+                    """,
+                    (target_sha, rev_json, vec_json, fid_val, now),
                 )
-            else:
-                conn.execute(
-                    "UPDATE a_items SET llm_review_json=?, fidelity_score=? WHERE id=?",
-                    (
-                        json.dumps(review, ensure_ascii=False),
-                        float(fid) if fid is not None else None,
-                        item_id,
-                    ),
-                )
+
+            # 2) 仅当 a_items 当前代表图仍为同一 sha256 时才回写主表，防止并发换图错乱
+            if row and (not expected_sha or cur_sha == expected_sha):
+                if ds_visual_vec is not None:
+                    conn.execute(
+                        "UPDATE a_items SET llm_review_json=?, visual_vec_json=?, fidelity_score=? WHERE id=?",
+                        (rev_json, vec_json, fid_val, item_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE a_items SET llm_review_json=?, fidelity_score=? WHERE id=?",
+                        (rev_json, fid_val, item_id),
+                    )
         return self.get_a_item(item_id)
 
     def get_a_item(self, item_id: int) -> Optional[Dict[str, Any]]:
@@ -448,23 +482,58 @@ class StudioDB:
             if not rep or not var:
                 return None
 
+            old_sha = str(rep["sha256"] or "")
             old_path = rep["file_path"]
             old_name = rep["filename"]
             new_path = var["file_path"]
             new_name = var["filename"]
 
-            # 删除被提升的变体行，把旧封面折进去
+            # 1) 把旧封面自身的审核详情按 sha256 归档到 a_image_reviews，绝不让它遗留在新封面上
+            old_rev_json = str(rep["llm_review_json"] or "{}") if "llm_review_json" in rep.keys() else "{}"
+            if old_sha and old_rev_json and old_rev_json != "{}":
+                conn.execute(
+                    """
+                    INSERT INTO a_image_reviews (sha256, llm_review_json, visual_vec_json, fidelity_score, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(sha256) DO UPDATE SET
+                        llm_review_json=excluded.llm_review_json,
+                        visual_vec_json=excluded.visual_vec_json,
+                        fidelity_score=excluded.fidelity_score,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        old_sha,
+                        old_rev_json,
+                        str(rep["visual_vec_json"] or "{}"),
+                        rep["fidelity_score"],
+                        now,
+                    ),
+                )
+
+            # 2) 删除被提升的变体行，把旧封面折回 a_variants
             conn.execute("DELETE FROM a_variants WHERE id=?", (variant_id,))
             conn.execute(
                 "INSERT OR IGNORE INTO a_variants (rep_item_id, file_path, filename, sim, created_at) VALUES (?,?,?,?,?)",
                 (rep_item_id, old_path, old_name, 1.0, now),
             )
 
+            # 3) 查询新封面自身的审核档案；若无，则彻底清空 llm_review_json 并自动回流待审队列
+            archived = conn.execute(
+                "SELECT llm_review_json, visual_vec_json, fidelity_score FROM a_image_reviews WHERE sha256=?",
+                (new_sha,),
+            ).fetchone()
+
             obs_gen = (vision or {}).get("observed_general") or []
             obs_chr = (vision or {}).get("observed_characters") or []
             obs_rat = (vision or {}).get("ratings") or {}
-            vis_vec = (vision or {}).get("visual_vec") or {}
-            fidelity = diff.get("fidelity_score")
+            if archived:
+                new_rev_json = str(archived["llm_review_json"] or "{}")
+                new_vec_json = str(archived["visual_vec_json"] or "{}")
+                fidelity = archived["fidelity_score"]
+            else:
+                new_rev_json = "{}"
+                new_vec_json = json.dumps((vision or {}).get("visual_vec") or {}, ensure_ascii=False)
+                fidelity = diff.get("fidelity_score")
 
             conn.execute(
                 """
@@ -473,7 +542,7 @@ class StudioDB:
                     base_prompt=?, char_prompts_json=?, full_positive=?, negative_prompt=?,
                     intended_tags_json=?, negative_tags_json=?, params_json=?,
                     observed_general_json=?, observed_chars_json=?, observed_ratings_json=?,
-                    visual_vec_json=?, diff_json=?, fidelity_score=?
+                    visual_vec_json=?, diff_json=?, fidelity_score=?, llm_review_json=?
                 WHERE id=?
                 """,
                 (
@@ -495,9 +564,10 @@ class StudioDB:
                     json.dumps(obs_gen, ensure_ascii=False),
                     json.dumps(obs_chr, ensure_ascii=False),
                     json.dumps(obs_rat, ensure_ascii=False),
-                    json.dumps(vis_vec, ensure_ascii=False),
+                    new_vec_json,
                     json.dumps(diff, ensure_ascii=False),
                     fidelity,
+                    new_rev_json,
                     rep_item_id,
                 ),
             )
@@ -698,10 +768,46 @@ class StudioDB:
             ).fetchall()
             blocks = [self._row_to_b_block(r) for r in rows]
         if query.strip():
-            q_terms = [t.lower() for t in query.strip().split() if t.strip()]
+            raw_q = query.strip()
+            # 支持“先A后B”顺序查询（如 `特写 -> 停顿` 或 `近景→拉远`）
+            seq_parts = [p.strip().lower() for p in re.split(r"\s*(?:->|→)\s*", raw_q) if p.strip()]
+            is_seq = len(seq_parts) >= 2
+            q_terms = [t.lower() for t in re.split(r"[\s,，/]+", raw_q.replace("->", " ").replace("→", " ")) if t.strip()]
             scored = []
             for b in blocks:
-                blob = " ".join(
+                frames = b.get("frames") or []
+                frame_blobs = []
+                for idx_f, fr in enumerate(frames, start=1):
+                    if isinstance(fr, dict):
+                        fb = " ".join(
+                            str(fr.get(k) or "") for k in ("scale", "yaw", "pitch", "layout", "beat", "note")
+                        ).lower()
+                        frame_blobs.append((idx_f, fr, fb))
+                    else:
+                        frame_blobs.append((idx_f, {}, str(fr).lower()))
+
+                if is_seq:
+                    cursor = 0
+                    seq_hits = []
+                    matched_all = True
+                    for sp in seq_parts:
+                        found = False
+                        for pos in range(cursor, len(frame_blobs)):
+                            pnum, fr, fb = frame_blobs[pos]
+                            if sp in fb:
+                                seq_hits.append(f"P{pnum}({fr.get('scale','')}/{fr.get('beat','') or fr.get('layout','')})")
+                                cursor = pos + 1
+                                found = True
+                                break
+                        if not found:
+                            matched_all = False
+                            break
+                    if matched_all:
+                        b["matched_frames"] = seq_hits
+                        scored.append((len(seq_parts) * 2, b))
+                    continue
+
+                block_blob = " ".join(
                     [
                         b["title"],
                         b["narrative_goal"],
@@ -713,9 +819,18 @@ class StudioDB:
                         b["tags"],
                     ]
                 ).lower()
-                hits = sum(1 for t in q_terms if t in blob)
+                all_frames_blob = " ".join(fb for _, _, fb in frame_blobs)
+                full_blob = f"{block_blob} {all_frames_blob}"
+                hits = sum(1 for t in q_terms if t in full_blob)
                 if hits > 0:
-                    scored.append((hits, b))
+                    matched_frames = []
+                    for pnum, fr, fb in frame_blobs:
+                        hit_t = [t for t in q_terms if t in fb]
+                        if hit_t:
+                            label = "/".join(x for x in (fr.get("scale", ""), fr.get("layout", ""), fr.get("beat", "")) if x)
+                            matched_frames.append(f"P{pnum}({label or ','.join(hit_t)})")
+                    b["matched_frames"] = matched_frames
+                    scored.append((hits + (1 if matched_frames else 0), b))
             scored.sort(key=lambda x: (x[0], x[1]["rating"]), reverse=True)
             return [b for _, b in scored]
         return blocks

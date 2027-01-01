@@ -654,6 +654,7 @@ def audit_a_item_with_llm(item: Dict[str, Any], cfg: Optional[Dict[str, Any]] = 
             parsed["llm_fidelity"] = int(round(float(m_num.group(0))))
     parsed["cut_mode"] = cleaned["cut_mode"]
     parsed["sent_prompt_preview"] = user_text[:1200]
+    parsed["audited_sha256"] = str(item.get("sha256") or "")
     parsed["model"] = str(cfg.get("llm_model") or "deepseek-chat")
     parsed["reviewed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     parsed["usage"] = usage
@@ -810,8 +811,14 @@ class LLMAuditQueue:
                     item = self.db.get_a_item(t["id"])
                     if not item:
                         return
+                    expected_sha = str(item.get("sha256") or "")
                     review, ds_vec = audit_a_item_with_llm(item, cfg)
-                    self.db.save_a_llm_review(t["id"], review, ds_visual_vec=ds_vec)
+                    self.db.save_a_llm_review(
+                        t["id"],
+                        review,
+                        ds_visual_vec=ds_vec,
+                        expected_sha=expected_sha or None,
+                    )
                     u = review.get("usage") or {}
                     with self._lock:
                         counters["done"] += 1
@@ -833,6 +840,8 @@ class LLMAuditQueue:
                     err_str = str(exc)
                     is_content_400 = ("(400)" in err_str and "inappropriate" in err_str.lower()) or ("模型拒答" in err_str)
                     if is_content_400:
+                        cur_it = self.db.get_a_item(t["id"])
+                        cur_sha = str((cur_it or {}).get("sha256") or "")
                         self.db.save_a_llm_review(
                             t["id"],
                             {
@@ -841,6 +850,7 @@ class LLMAuditQueue:
                                 "model": str(cfg.get("llm_model") or ""),
                                 "reviewed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                             },
+                            expected_sha=cur_sha or None,
                         )
                         with self._lock:
                             counters["skipped_400"] += 1

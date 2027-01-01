@@ -79,6 +79,8 @@ class ChannelARetriever:
         self.tag_idf: Dict[str, float] = {}
         self.tok_idf: Dict[str, float] = {}
         self.loaded_path: str = ""
+        self.codex_nonempty_prompts: int = 0
+        self.codex_unique_tags: int = 0
         self.load_codex()
 
     def load_codex(self, force_path: Optional[str] = None) -> int:
@@ -91,6 +93,8 @@ class ChannelARetriever:
         self.tok_inv.clear()
         self.tag_idf.clear()
         self.tok_idf.clear()
+        self.codex_nonempty_prompts = 0
+        self.codex_unique_tags = 0
 
         if not p.exists():
             self.loaded_path = f"(未找到: {p})"
@@ -110,10 +114,15 @@ class ChannelARetriever:
                     obj = json.loads(line)
                 except Exception:
                     continue
-                prompts = obj.get("prompts") or []
+                raw_prompts = obj.get("prompts")
+                if raw_prompts is None or raw_prompts == [] or raw_prompts == "":
+                    raw_prompts = obj.get("prompt")
+                prompts = raw_prompts or []
                 if isinstance(prompts, str):
                     prompts = [prompts]
-                prompt_text = "\n".join(str(x) for x in prompts if x)
+                prompt_text = "\n".join(str(x) for x in prompts if x).strip()
+                if prompt_text:
+                    self.codex_nonempty_prompts += 1
                 pos_tags, _, _ = extract_tags_from_prompt(prompt_text)
                 tag_set = set(pos_tags)
 
@@ -150,6 +159,7 @@ class ChannelARetriever:
                     tok_df[tok] += 1
 
         n_docs = max(1, len(self.codex_entries))
+        self.codex_unique_tags = len(tag_df)
         for t, df in tag_df.items():
             self.tag_idf[t] = math.log((n_docs + 1.0) / (df + 1.0)) + 1.0
         for tok, df in tok_df.items():
@@ -212,7 +222,8 @@ class ChannelARetriever:
         if n == 0:
             return {"total_candidates": 0, "core": [], "rare": [], "items": []}
 
-        # 候选集预筛（避免无意义全扫）
+        # 候选集预筛（区分“空查询浏览”与“显式查询零命中”，绝不把无关结果冒充命中）
+        has_explicit_query = bool((query or "").strip() or inc)
         cand_set: Set[int] = set()
         for t in inc + q_tags:
             cand_set.update(self.tag_inv.get(t, []))
@@ -221,6 +232,8 @@ class ChannelARetriever:
             if len(postings) <= 3500:
                 cand_set.update(postings)
         if not cand_set:
+            if has_explicit_query:
+                return {"total_candidates": 0, "core": [], "rare": [], "items": [], "no_match": True}
             cand_set = set(range(n))
 
         # 硬过滤：必须包含 inc，不能包含 exc，并满足选定的六维正交分面过滤
@@ -282,6 +295,8 @@ class ChannelARetriever:
                 rrf[idx] += 1.0 / (rrf_k + rank)
 
         if not rrf:
+            if has_explicit_query:
+                return {"total_candidates": 0, "core": [], "rare": [], "items": [], "no_match": True}
             # 仅做了过滤而无查询词时，按原始顺序给前 150
             ranked_ids = filtered[:150]
             rrf = {idx: 1.0 / (i + 1) for i, idx in enumerate(ranked_ids)}
@@ -304,10 +319,13 @@ class ChannelARetriever:
             idx: (pos / max(1, n_pool - 1)) for pos, idx in enumerate(sorted_by_center)
         }
 
-        # 主流基本盘：距质心最近的 Top 30%，按 RRF 排序
-        core_pool = [i for i in pool if center_pct[i] <= 0.35]
-        # 少见但可借用拍法：距质心偏离在 35% ~ 90% 环带，且用 MMR 去重避免彼此雷同
-        rare_candidates = [i for i in pool if 0.35 < center_pct[i] <= 0.92]
+        # 将“有资格展示”与“标记为少见”解耦：小候选池全部保留，大候选池完整覆盖 [0, 1] 无盲区
+        if n_pool <= 6:
+            core_pool = [i for i in pool if center_pct[i] <= 0.5]
+            rare_candidates = [i for i in pool if center_pct[i] > 0.5]
+        else:
+            core_pool = [i for i in pool if center_pct[i] <= 0.35]
+            rare_candidates = [i for i in pool if center_pct[i] > 0.35]
         rare_mmr = self._mmr_select(rare_candidates, rrf, top_n=min(top_k, 16), lam=0.62)
         core_mmr = self._mmr_select(core_pool, rrf, top_n=min(top_k, 16), lam=0.75)
 
